@@ -220,19 +220,6 @@ def extract_parameters_with_ai(user_prompt):
     )
 
     extraction_prompt = f"""
-Anda adalah AI Parameter Extractor untuk sistem
-Hospital Capacity Planning.
-
-Tugas Anda membaca kondisi rumah sakit dari pengguna
-dan mengubahnya menjadi parameter simulasi.
-
-Kembalikan HANYA JSON VALID.
-
-Jangan gunakan markdown.
-Jangan berikan penjelasan.
-Jangan membuat field baru.
-
-Gunakan struktur:
 
 {{
     "simulation_days": {defaults["simulation_days"]},
@@ -1130,15 +1117,6 @@ else:
 # ============================================================
 
 def create_patient_forecast():
-
-    """
-    IMPORTANT:
-    This is a simulation-based demand projection.
-
-    It does NOT claim to be a clinical/epidemiological
-    forecast because historical hospital data has not
-    been provided.
-    """
 
     rng = np.random.default_rng(
         42
@@ -5077,16 +5055,3 @@ with tab_report:
 
         use_container_width=True
     )
-
-
-# ============================================================
-# FOOTER
-# ============================================================
-
-st.divider()
-
-st.caption(
-    "AI-Assisted Hospital Capacity Simulation | "
-    "Python + Streamlit + OpenRouter | "
-    "Planning Prototype"
-)
