@@ -4,46 +4,39 @@ import io
 import json
 import os
 import sqlite3
+import tempfile
 import uuid
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
-from email.parser import BytesParser
-from email.policy import default
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib import error, request as urlrequest
-from urllib.parse import parse_qs, urlencode, urlsplit
-
+from urllib.parse import urlencode
 import qrcode
 import qrcode.image.svg
+import streamlit as st
+import streamlit.components.v1 as components
 
-# ==========================================
-# KONFIGURASI OPENROUTER AI (AUTO-ROUTING)
-# ==========================================
+def rahasia(nama: str) -> str:
+    try:
+        return str(st.secrets[nama])
+    except Exception: 
+        return os.environ.get(nama, "")
 
-# Jangan tulis API key di kode. Set lewat environment variable OPENROUTER_API_KEY.
-OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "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")
+OPENROUTER_API_KEY = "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"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 MODEL_CANDIDATES = [
-    "openrouter/auto",
-    "openrouter/free",
+    "openrouter/free", 
 ]
 
-HOST = "127.0.0.1"
-PORT = 5000
-
-# ==========================================
-# ANTREAN, JADWAL, DAN ADMIN
-# ==========================================
-ADMIN_PIN = "123456"  # ISI DI SINI, minimal 6 karakter, untuk membuka /admin
+ADMIN_PIN = rahasia("ADMIN_PIN") 
 DB = "sapamedis_antrean.db"
 WIB = timezone(timedelta(hours=7))
 MENIT_PER_PASIEN = 10
 MAKS_HARI_KE_DEPAN = 14
 DURASI_KUNJUNGAN_MENIT = 30
-NAMA_KLINIK = "Klinik SapaMedis"  # dipakai sebagai lokasi di Google Calendar
+NAMA_KLINIK = "Klinik SapaMedis" 
 
-# CONTOH: ganti nama dokter dan jam sesuai klinik Anda. Hari: 0=Senin ... 6=Minggu
 SENIN_SABTU = {0, 1, 2, 3, 4, 5}
 JADWAL = {
     # nama poli: (kode, dokter, jam buka, jam tutup)
@@ -585,31 +578,6 @@ buka('beranda');
 """
 
 
-def parse_multipart(content_type: str, body: bytes):
-    header = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
-    msg = BytesParser(policy=default).parsebytes(header + body)
-    fields = {}
-    file_data = None
-
-    for part in msg.iter_parts():
-        if part.get_content_disposition() != "form-data":
-            continue
-        name = part.get_param("name", header="content-disposition")
-        filename = part.get_filename()
-        payload = part.get_payload(decode=True) or b""
-        if filename:
-            file_data = {
-                "filename": filename,
-                "content_type": part.get_content_type() or "image/jpeg",
-                "bytes": payload,
-            }
-        elif name:
-            charset = part.get_content_charset() or "utf-8"
-            fields[name] = payload.decode(charset, errors="replace")
-
-    return fields, file_data
-
-
 def _extract_json_object(raw_text: str) -> dict:
     cleaned = raw_text.strip()
     if cleaned.startswith("```"):
@@ -676,7 +644,7 @@ def call_openrouter(pasien: dict, keluhan: str, file_data: dict | None) -> tuple
             headers={
                 "Authorization": f"Bearer {OPENROUTER_API_KEY}",
                 "Content-Type": "application/json",
-                "HTTP-Referer": f"http://{HOST}:{PORT}",
+                "HTTP-Referer": "https://streamlit.app",
                 "X-Title": "SapaMedis",
             },
         )
@@ -703,101 +671,140 @@ def call_openrouter(pasien: dict, keluhan: str, file_data: dict | None) -> tuple
     raise RuntimeError("Semua route OpenRouter gagal: " + " | ".join(errors))
 
 
-class SapaMedisHandler(BaseHTTPRequestHandler):
-    def _send_json(self, status: int, data: dict):
-        body = json.dumps(data).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_GET(self):
-        url = urlsplit(self.path)
-        if url.path == "/api/status":
-            info = info_antrean(parse_qs(url.query).get("kode", [""])[0])
-            self._send_json(200 if info else 404, info or {"error": "Kode tidak ditemukan"})
-        elif url.path in ("/", "/index.html", "/admin"):
-            opsi = "".join(f"<option>{p.replace('&', '&amp;')}</option>" for p in JADWAL if p != "IGD")
-            jadwal = [{"poli": p, "dokter": d, "buka": b, "tutup": t} for p, (_, d, b, t) in JADWAL.items()]
-            halaman = (ADMIN_PAGE.replace("__OPSI__", opsi) if url.path == "/admin"
-                       else HTML_PAGE.replace("__JADWAL__", json.dumps(jadwal))
-                       .replace("__MAKS__", str(MAKS_HARI_KE_DEPAN)))
-            body = halaman.encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-        else:
-            self.send_error(404, "Not Found")
-
-    def _admin(self):
-        if len(ADMIN_PIN) < 6:
-            return self._send_json(403, {"error": "Isi ADMIN_PIN (minimal 6 karakter) di file SapaMedis.py"})
-        if not hmac.compare_digest(self.headers.get("X-PIN", "").encode(), ADMIN_PIN.encode()):
-            return self._send_json(401, {"error": "PIN salah"})
-        try:
-            isi = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
-            pesan = aksi_admin(isi)
-            self._send_json(200, {"pesan": pesan, "data": data_admin()})
-        except Exception as exc:
-            print(f"[Error /api/admin] {exc}")
-            self._send_json(500, {"error": "Gagal memproses, lihat Terminal."})
-
-    def do_POST(self):
-        if self.path == "/api/admin":
-            return self._admin()
-        if self.path != "/api/diagnosa":
-            self.send_error(404, "Not Found")
-            return
-
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-            body = self.rfile.read(length)
-            content_type = self.headers.get("Content-Type", "")
-
-            fields, file_data = parse_multipart(content_type, body)
-            pasien = json.loads(fields.get("pasien", "{}"))
-            keluhan = fields.get("keluhan", "")
-
-            parsed_ai, router_used = call_openrouter(pasien, keluhan, file_data)
-            poli = parsed_ai.get("poli", "Poli Umum")
-            if poli not in JADWAL:
-                poli = "Poli Umum"
-            analisis = parsed_ai.get("analisis", "Silakan menuju poli tujuan.")
-
-            tanggal, keterangan = tentukan_tanggal(poli, fields.get("tanggal", ""))
-            kode_unik, _ = daftar_antrean(poli, tanggal, str(pasien.get("nama", "")), keluhan, router_used)
-            print(f"[AI] {kode_unik} memakai model: {router_used}")
-
-            self._send_json(
-                200,
-                {
-                    **info_antrean(kode_unik),
-                    "kode_unik": kode_unik,
-                    "analisis_ai": analisis,
-                    "keterangan": keterangan,
-                    "qr": buat_qr(kode_unik),
-                    "waktu": sekarang().strftime("%d %b %Y, %H:%M WIB"),
-                },
-            )
-        except Exception as exc:
-            print(f"[Error /api/diagnosa] {exc}")
-            self._send_json(500, {"error": "Analisis gagal. Silakan hubungi petugas pendaftaran."})
-
-    def log_message(self, fmt, *args):
-        print(f"[{datetime.now().strftime('%H:%M:%S')}] " + fmt % args)
+JEMBATAN = """<script>
+(() => {
+  const kirim = (type, data) => window.parent.postMessage({isStreamlitMessage: true, type, ...data}, '*');
+  let aktif = null;
+  const antre = [];
+  const jalan = () => {
+    if (aktif || !antre.length) return;
+    aktif = antre.shift();
+    kirim('streamlit:setComponentValue', {value: aktif.pesan, dataType: 'json'});
+  };
+  const keBase64 = file => new Promise((ok, gagal) => {
+    const r = new FileReader();
+    r.onload = () => ok(r.result.split(',')[1]); r.onerror = gagal; r.readAsDataURL(file);
+  });
+  window.fetch = async (url, opsi = {}) => {
+    const u = new URL(url, 'http://app');
+    const pesan = {id: Date.now() + '-' + Math.random(), path: u.pathname, kode: u.searchParams.get('kode') || ''};
+    if (opsi.body instanceof FormData) {
+      for (const [k, v] of opsi.body.entries()) {
+        if (v instanceof File) pesan.foto = {tipe: v.type || 'image/jpeg', data: await keBase64(v)};
+        else pesan[k] = v;
+      }
+    } else if (opsi.body) {
+      pesan.isi = JSON.parse(opsi.body);
+      pesan.pin = (opsi.headers || {})['X-PIN'] || '';
+    }
+    return new Promise((ok, gagal) => {
+      const tugas = {pesan, ok};
+      if (opsi.signal) opsi.signal.addEventListener('abort', () => {
+        if (aktif === tugas) aktif = null;
+        else if (antre.includes(tugas)) antre.splice(antre.indexOf(tugas), 1);
+        gagal(new DOMException('Waktu habis', 'AbortError'));
+        jalan();
+      });
+      antre.push(tugas); jalan();
+    });
+  };
+  window.addEventListener('message', e => {
+    if (e.data.type !== 'streamlit:render') return;
+    const h = e.data.args.hasil;
+    if (!h || !aktif || h.id !== aktif.pesan.id) return;
+    const tugas = aktif; aktif = null;
+    tugas.ok({ok: h.status < 300, status: h.status, json: async () => h.data});
+    jalan();
+  });
+  window.addEventListener('DOMContentLoaded', () => {
+    kirim('streamlit:componentReady', {apiVersion: 1});
+    const ukur = () => kirim('streamlit:setFrameHeight', {height: document.body.offsetHeight + 8});
+    new ResizeObserver(ukur).observe(document.body); ukur();
+  });
+})();
+</script>"""
 
 
-if __name__ == "__main__":
-    if not OPENROUTER_API_KEY:
-        print("PERINGATAN: OPENROUTER_API_KEY masih kosong, analisis AI akan gagal.")
-    server = ThreadingHTTPServer((HOST, PORT), SapaMedisHandler)
-    print(f"SapaMedis berjalan di http://{HOST}:{PORT}  (Ctrl+C untuk berhenti)")
+def proses_diagnosa(req: dict) -> tuple[int, dict]:
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+        pasien = json.loads(req.get("pasien", "{}"))
+        keluhan = req.get("keluhan", "")
+        foto = req.get("foto")
+        file_data = {"content_type": foto["tipe"], "bytes": base64.b64decode(foto["data"])} if foto else None
+
+        parsed_ai, router_used = call_openrouter(pasien, keluhan, file_data)
+        poli = parsed_ai.get("poli", "Poli Umum")
+        if poli not in JADWAL:
+            poli = "Poli Umum"
+        analisis = parsed_ai.get("analisis", "Silakan menuju poli tujuan.")
+
+        tanggal, keterangan = tentukan_tanggal(poli, req.get("tanggal", ""))
+        kode_unik, _ = daftar_antrean(poli, tanggal, str(pasien.get("nama", "")), keluhan, router_used)
+        print(f"[AI] {kode_unik} memakai model: {router_used}")
+        return 200, {
+            **info_antrean(kode_unik),
+            "kode_unik": kode_unik,
+            "analisis_ai": analisis,
+            "keterangan": keterangan,
+            "qr": buat_qr(kode_unik),
+            "waktu": sekarang().strftime("%d %b %Y, %H:%M WIB"),
+        }
+    except Exception as exc:
+        print(f"[Error diagnosa] {exc}")
+        return 500, {"error": "Analisis gagal. Silakan hubungi petugas pendaftaran."}
+
+
+def proses_admin(req: dict) -> tuple[int, dict]:
+    if len(ADMIN_PIN) < 6:
+        return 403, {"error": "Isi ADMIN_PIN (minimal 6 karakter) di Settings -> Secrets"}
+    if not hmac.compare_digest(str(req.get("pin", "")).encode(), ADMIN_PIN.encode()):
+        return 401, {"error": "PIN salah"}
+    try:
+        pesan = aksi_admin(req.get("isi", {}))
+        return 200, {"pesan": pesan, "data": data_admin()}
+    except Exception as exc:
+        print(f"[Error admin] {exc}")
+        return 500, {"error": "Gagal memproses, lihat log."}
+
+
+def tangani(req: dict, admin: bool) -> tuple[int, dict]:
+    if admin:
+        return proses_admin(req)
+    if req["path"] == "/api/status":
+        info = info_antrean(req.get("kode", ""))
+        return (200, info) if info else (404, {"error": "Kode tidak ditemukan"})
+    return proses_diagnosa(req)
+
+
+def buat_komponen(admin: bool):
+    if admin:
+        opsi = "".join(f"<option>{p.replace('&', '&amp;')}</option>" for p in JADWAL if p != "IGD")
+        halaman = ADMIN_PAGE.replace("__OPSI__", opsi)
+    else:
+        jadwal = [{"poli": p, "dokter": d, "buka": b, "tutup": t} for p, (_, d, b, t) in JADWAL.items()]
+        halaman = HTML_PAGE.replace("__JADWAL__", json.dumps(jadwal)).replace("__MAKS__", str(MAKS_HARI_KE_DEPAN))
+        # tinggi halaman mengikuti isi, bukan tinggi layar
+        halaman = halaman.replace("min-height:100vh;", "")
+    halaman = halaman.replace('<meta charset="UTF-8">', '<meta charset="UTF-8">' + JEMBATAN, 1)
+    nama = "sapamedis_admin" if admin else "sapamedis_app"
+    folder = Path(tempfile.gettempdir()) / nama
+    folder.mkdir(exist_ok=True)
+    (folder / "index.html").write_text(halaman, encoding="utf-8")
+    return components.declare_component(nama, path=str(folder))
+
+
+st.set_page_config(page_title="SapaMedis - Pendaftaran & Triase AI", page_icon="🏥", layout="wide")
+st.markdown(
+    "<style>header[data-testid='stHeader'],footer{display:none}"
+    ".stApp{background:#e9f4f6}.block-container{padding:0!important;max-width:100%!important}</style>",
+    unsafe_allow_html=True,
+)
+
+mode_admin = "admin" in st.query_params
+permintaan = buat_komponen(mode_admin)(hasil=st.session_state.get("hasil"), key="sapamedis", default=None)
+
+if permintaan and permintaan["id"] != st.session_state.get("id_terakhir"):
+    status, data = tangani(permintaan, mode_admin)
+    st.session_state["id_terakhir"] = permintaan["id"]
+    st.session_state["hasil"] = {"id": permintaan["id"], "status": status, "data": data}
+    st.rerun()
