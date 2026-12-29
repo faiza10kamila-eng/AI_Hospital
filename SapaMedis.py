@@ -22,12 +22,10 @@ def rahasia(nama: str) -> str:
     except Exception: 
         return os.environ.get(nama, "")
 
-OPENROUTER_API_KEY = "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"
+OPENROUTER_API_KEY = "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"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
-MODEL_CANDIDATES = [
-    "openrouter/free", 
-]
+MODEL_CANDIDATES = ["openrouter/free"]
 
 ADMIN_PIN = rahasia("ADMIN_PIN") 
 DB = "sapamedis_antrean.db"
@@ -38,9 +36,7 @@ DURASI_KUNJUNGAN_MENIT = 30
 NAMA_KLINIK = "Klinik SapaMedis" 
 
 SENIN_SABTU = {0, 1, 2, 3, 4, 5}
-JADWAL = {
-    # nama poli: (kode, dokter, jam buka, jam tutup)
-    "Poli Umum": ("PU", "dr. Faiza Kamila", "08:00", "14:00"),
+JADWAL = {"Poli Umum": ("PU", "dr. Faiza Kamila", "08:00", "14:00"),
     "Poli Penyakit Dalam": ("PD", "dr Chelsa Novarainy Simbolon. , Sp.PD", "14:00", "16:00"),
     "Poli Anak": ("AN", "dr. Amelia Andinni, Sp.A", "15:00", "17:00"),
     "Poli Kulit & Kelamin": ("KK", "dr. Octa Ria, Sp.DVE", "09:00", "11:00"),
@@ -49,17 +45,13 @@ JADWAL = {
     "Poli Gigi": ("GG", "drg. Davina Ruth", "09:00", "14:00"),
     "Poli Saraf": ("SR", "dr. Ghina Sitepu, Sp.N", "10:00", "14:00"),
     "Poli Bedah": ("BD", "dr. Fara Zalila, Sp.B", "09:00", "13:00"),
-    "IGD": ("IGD", "dr. Faiza Kamila Madjrul", "00:00", "23:59"),
-}
-
+    "IGD": ("IGD", "dr. Faiza Kamila Madjrul", "00:00", "23:59"),}
 
 def sekarang() -> datetime:
     return datetime.now(WIB)
 
-
 def jam_pada(tanggal: date, jam: str) -> datetime:
     return datetime.combine(tanggal, datetime.strptime(jam, "%H:%M").time(), WIB)
-
 
 def tentukan_tanggal(poli: str, diminta: str) -> tuple[date, str]:
     """Kembalikan (tanggal kunjungan, keterangan untuk pasien)."""
@@ -83,22 +75,19 @@ def tentukan_tanggal(poli: str, diminta: str) -> tuple[date, str]:
         pesan = f"Pendaftaran diterima. {poli} buka pukul {buka} WIB."
     return tgl, pesan
 
-
 def buka_db() -> sqlite3.Connection:
     db = sqlite3.connect(DB, timeout=10, isolation_level=None)
     db.row_factory = sqlite3.Row
     db.execute(
         "CREATE TABLE IF NOT EXISTS antrean (id INTEGER PRIMARY KEY, kode TEXT UNIQUE, nomor TEXT,"
         " tanggal TEXT, poli TEXT, nama TEXT, keluhan TEXT, router TEXT, checkin TEXT,"
-        " status TEXT DEFAULT 'menunggu')"
-    )
+        " status TEXT DEFAULT 'menunggu')")
     return db
-
 
 def daftar_antrean(poli: str, tanggal: date, nama: str, keluhan: str, router: str) -> tuple[str, str]:
     kode = f"SM-{uuid.uuid4().hex[:8].upper()}"
     with closing(buka_db()) as db:
-        db.execute("BEGIN IMMEDIATE")  # cegah nomor ganda
+        db.execute("BEGIN IMMEDIATE")
         urut = db.execute("SELECT COUNT(*) FROM antrean WHERE tanggal=? AND poli=?",
                           (tanggal.isoformat(), poli)).fetchone()[0] + 1
         nomor = f"{JADWAL[poli][0]}-{urut:03d}"
@@ -106,7 +95,6 @@ def daftar_antrean(poli: str, tanggal: date, nama: str, keluhan: str, router: st
                    (kode, nomor, tanggal.isoformat(), poli, nama, keluhan, router))
         db.execute("COMMIT")
     return kode, nomor
-
 
 def link_kalender(poli: str, dokter: str, nomor: str, mulai: datetime) -> str:
     """Tautan Google Calendar terisi otomatis (tanpa API key). Keluhan sengaja tidak dimasukkan."""
@@ -121,7 +109,6 @@ def link_kalender(poli: str, dokter: str, nomor: str, mulai: datetime) -> str:
         "location": NAMA_KLINIK,
     })
 
-
 def info_antrean(kode: str) -> dict | None:
     """Data antrean untuk pasien. Tidak memuat data pribadi maupun info teknis."""
     with closing(buka_db()) as db:
@@ -133,7 +120,6 @@ def info_antrean(kode: str) -> dict | None:
             (r["tanggal"], r["poli"], r["id"])).fetchone()[0]
     _, dokter, buka, tutup = JADWAL[r["poli"]]
     tgl = date.fromisoformat(r["tanggal"])
-    # Jam yang dicatat di kalender
     jadwal_jam = max(sekarang(), jam_pada(tgl, buka)) + timedelta(minutes=depan * MENIT_PER_PASIEN)
     jadwal_jam = min(jadwal_jam, max(sekarang(), jam_pada(tgl, tutup) - timedelta(minutes=DURASI_KUNJUNGAN_MENIT)))
     if r["poli"] == "IGD":
@@ -154,12 +140,10 @@ def info_antrean(kode: str) -> dict | None:
             "tanggal_iso": tgl.isoformat(), "jam": f"{jadwal_jam:%H:%M}", "status": r["status"],
             "kalender_url": link_kalender(r["poli"], dokter, r["nomor"], jadwal_jam)}
 
-
 def buat_qr(teks: str) -> str:
     keluaran = io.BytesIO()
     qrcode.make(teks, image_factory=qrcode.image.svg.SvgPathImage, box_size=20).save(keluaran)
     return "data:image/svg+xml;base64," + base64.b64encode(keluaran.getvalue()).decode()
-
 
 def aksi_admin(data: dict) -> str:
     aksi = data.get("aksi")
@@ -181,12 +165,10 @@ def aksi_admin(data: dict) -> str:
             return "Pasien berikutnya dipanggil." if n else "Tidak ada pasien menunggu."
     return ""
 
-
 def data_admin() -> list[dict]:
     with closing(buka_db()) as db:
         return [dict(r) for r in db.execute("SELECT * FROM antrean WHERE tanggal>=? ORDER BY tanggal, id",
                                             (sekarang().date().isoformat(),))]
-
 
 ADMIN_PAGE = """<!DOCTYPE html>
 <html lang="id"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -577,7 +559,6 @@ buka('beranda');
 </html>
 """
 
-
 def _extract_json_object(raw_text: str) -> dict:
     cleaned = raw_text.strip()
     if cleaned.startswith("```"):
@@ -594,7 +575,6 @@ def _extract_json_object(raw_text: str) -> dict:
             "kode_poli": "PU",
             "analisis": cleaned or "Silakan menuju poli tujuan untuk pemeriksaan.",
         }
-
 
 def call_openrouter(pasien: dict, keluhan: str, file_data: dict | None) -> tuple[dict, str]:
     system_prompt = (
@@ -669,7 +649,6 @@ def call_openrouter(pasien: dict, keluhan: str, file_data: dict | None) -> tuple
             errors.append(msg)
 
     raise RuntimeError("Semua route OpenRouter gagal: " + " | ".join(errors))
-
 
 JEMBATAN = """<script>
 (() => {
@@ -766,7 +745,6 @@ def proses_admin(req: dict) -> tuple[int, dict]:
         print(f"[Error admin] {exc}")
         return 500, {"error": "Gagal memproses, lihat log."}
 
-
 def tangani(req: dict, admin: bool) -> tuple[int, dict]:
     if admin:
         return proses_admin(req)
@@ -775,7 +753,6 @@ def tangani(req: dict, admin: bool) -> tuple[int, dict]:
         return (200, info) if info else (404, {"error": "Kode tidak ditemukan"})
     return proses_diagnosa(req)
 
-
 def buat_komponen(admin: bool):
     if admin:
         opsi = "".join(f"<option>{p.replace('&', '&amp;')}</option>" for p in JADWAL if p != "IGD")
@@ -783,7 +760,6 @@ def buat_komponen(admin: bool):
     else:
         jadwal = [{"poli": p, "dokter": d, "buka": b, "tutup": t} for p, (_, d, b, t) in JADWAL.items()]
         halaman = HTML_PAGE.replace("__JADWAL__", json.dumps(jadwal)).replace("__MAKS__", str(MAKS_HARI_KE_DEPAN))
-        # tinggi halaman mengikuti isi, bukan tinggi layar
         halaman = halaman.replace("min-height:100vh;", "")
     halaman = halaman.replace('<meta charset="UTF-8">', '<meta charset="UTF-8">' + JEMBATAN, 1)
     nama = "sapamedis_admin" if admin else "sapamedis_app"
@@ -791,7 +767,6 @@ def buat_komponen(admin: bool):
     folder.mkdir(exist_ok=True)
     (folder / "index.html").write_text(halaman, encoding="utf-8")
     return components.declare_component(nama, path=str(folder))
-
 
 st.set_page_config(page_title="SapaMedis - Pendaftaran & Triase AI", page_icon="🏥", layout="wide")
 st.markdown(
