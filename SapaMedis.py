@@ -22,7 +22,7 @@ def rahasia(nama: str) -> str:
     except Exception: 
         return os.environ.get(nama, "")
 
-OPENROUTER_API_KEY = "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"
+OPENROUTER_API_KEY = rahasia("OPENROUTER_API_KEY")
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 MODEL_CANDIDATES = ["openrouter/free"]
