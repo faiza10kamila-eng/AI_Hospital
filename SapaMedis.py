@@ -730,7 +730,7 @@ def proses_diagnosa(req: dict) -> tuple[int, dict]:
         }
     except Exception as exc:
         print(f"[Error diagnosa] {exc}")
-        return 500, {"error": f"DEBUG: {exc}"}
+        return 500, {"error": f"DEBUG: panjang={len(OPENROUTER_API_KEY)} | secrets={list(st.secrets.keys())} | {exc}"}
 
 
 def proses_admin(req: dict) -> tuple[int, dict]:
